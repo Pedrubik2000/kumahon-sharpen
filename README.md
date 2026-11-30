@@ -1,0 +1,91 @@
+# kumahon-sharpen
+
+A small program for your PC that redraws low-resolution manga pages at twice their size for the
+[kumahon](https://github.com/Pedrubik2000/kumahon) reader. The tablet or phone sends a page, the PC's graphics card
+redraws it, the sharp page comes back. A page that takes 16-19 s on a tablet takes about 1-4 s on a PC.
+
+Tested on Windows 11 with an AMD RX 6600 only. Linux and macOS should work (ncnn and ONNX Runtime run there) but
+nobody has tried, and the "PC is in use" limit below is Windows only.
+
+## Install
+
+Python 3.10 or newer (made with 3.13).
+
+```
+git clone <this repo>
+cd kumahon-sharpen
+python -m venv venv
+venv\Scripts\pip install -r requirements.txt
+venv\Scripts\python server.py
+```
+
+The first start writes `token.txt` (a short code) and prints it:
+
+```
+kumahon-sharpen on port 8805; token: <the code>
+```
+
+Allow port 8805 in the PC's firewall for your home network only.
+
+## In kumahon
+
+Reader settings > Reading > Page > **Sharper pages** on, then:
+
+- **A PC does the work**: the PC's address and port, e.g. `192.168.0.65:8805`
+- **Its code**: the text of `token.txt`
+
+With an address set, pages of any width are redrawn (without a PC only small pages are, to keep the tablet cool)
+and a third model, MangaJaNai, appears in the model row. When the PC does not answer, kumahon waits 5 s and tries
+again; nothing is lost.
+
+## Models
+
+| name in the app | model | notes |
+|---|---|---|
+| Best | Real-CUGAN 2x | the clearest letters; "Also clean up the dirt" = its noise-removal version |
+| Fast | waifu2x upconv7 2x | about half the wait, softer lines |
+| MangaJaNai | MangaJaNai V1 2x | for black-and-white scans, keeps dot patterns; slower |
+
+Real-CUGAN and waifu2x are in `models/` (ncnn, Vulkan). MangaJaNai is **not** in this repo: its ONNX files
+(420 MB) are fetched from [its own release](https://github.com/the-database/MangaJaNai/releases) the first time a
+page asks for it, and run with ONNX Runtime (DirectML on Windows).
+
+## While someone uses the PC
+
+One page at a time, on one thread, at below-normal priority. When the PC had keyboard or mouse input in the last
+15 minutes, or a full-screen program runs, it works only a quarter of the time (`--share 0.25`), so a game keeps
+the graphics card. When the PC is idle it runs at full speed.
+
+## Options
+
+```
+python server.py [--port 8805] [--host 0.0.0.0] [--share 0.25] [--cpu] [--log file]
+```
+
+- `--share 1` never slows down; `--share 0.1` is gentler on a game.
+- `--cpu` never uses the graphics card (slow).
+- `--log file` for a start without a console (`pythonw` on Windows, e.g. from a logon task).
+
+## Safety
+
+It is an open port that decodes images, so: keep it on your home network or a VPN (Tailscale), never on the
+internet. Every request needs the code from `token.txt`. Pages over 30 MB or 12 megapixels are refused. The
+connection is plain HTTP: the code and the pages are not encrypted on the way.
+
+## The API
+
+```
+GET  /health                 -> {"ok": true, "models": [...], "playing": false, "waiting": 0}
+POST /sharpen?model=<name>   body = one image (jpeg, png, webp) -> the page at 2x as JPEG
+     model = cugan | cugan-clean | waifu2x | waifu2x-clean | mangajanai
+```
+
+Both need the header `X-Token: <the code>`.
+
+## Licences of what it uses
+
+- [ncnn](https://github.com/Tencent/ncnn): BSD 3-Clause
+- [Real-CUGAN](https://github.com/bilibili/ailab/tree/main/Real-CUGAN) models: MIT
+- [waifu2x](https://github.com/nagadomi/waifu2x) models: MIT
+- [MangaJaNai](https://github.com/the-database/MangaJaNai) models: CC BY-NC 4.0 (non-commercial); fetched by you, never bundled here
+- [ONNX Runtime](https://github.com/microsoft/onnxruntime): MIT
