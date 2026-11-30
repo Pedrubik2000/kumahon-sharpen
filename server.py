@@ -75,7 +75,7 @@ def parse_boxes(text: str, width: int, height: int) -> list:
             x0, y0, x1, y1 = (float(v) for v in part.split(','))
         except ValueError:
             continue
-        if not all(v == v for v in (x0, y0, x1, y1)):  # NaN
+        if not all(abs(v) <= 10 for v in (x0, y0, x1, y1)):  # NaN, inf and nonsense: fractions are 0..1
             continue
         x0, x1 = (max(0, min(width, round(v * width))) for v in (x0, x1))
         y0, y1 = (max(0, min(height, round(v * height))) for v in (y0, y1))

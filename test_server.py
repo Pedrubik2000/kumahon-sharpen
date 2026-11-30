@@ -10,7 +10,7 @@ half_red = grey.copy()
 half_red[:, :100, 0] = 255
 assert not server.is_colour(grey) and server.is_colour(half_red)
 # text boxes: fractions of the page -> pixels; junk, empty and page-sized boxes are left out
-got = server.parse_boxes('0.1,0.2,0.3,0.4;junk;0.5,0.5,0.5,0.9;0,0,1,1;nan,0,1,1;-1,0.9,0.2,2', 1000, 2000)
+got = server.parse_boxes('0.1,0.2,0.3,0.4;junk;0.5,0.5,0.5,0.9;0,0,1,1;nan,0,1,1;inf,0,1,1;1e400,0,1,1;-1,0.9,0.2,2', 1000, 2000)
 assert got == [(100, 400, 300, 800), (0, 1800, 200, 2000)], got
 assert server.parse_boxes('', 10, 10) == []
 f = server.feather(40, 60, 16)
