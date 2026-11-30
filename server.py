@@ -1,6 +1,6 @@
 """kumahon-sharpen: a PC redraws manga pages at twice their size for the kumahon reader.
 
-    python server.py [--port 8805] [--host 0.0.0.0] [--share 0.25] [--cpu]
+    python server.py [--port 8805] [--host 0.0.0.0] [--share 0.25] [--cpu] [--log file]
 
 GET  /health                 -> {"ok": true, "models": [...], "playing": false}
 POST /sharpen?model=<name>   body = one image (jpeg, png, webp)  -> the page at 2x as JPEG
@@ -256,7 +256,10 @@ def main():
     ap.add_argument('--port', type=int, default=8805)
     ap.add_argument('--share', type=float, default=0.25, help='share of the time it works while the PC is in use (1 = no limit)')
     ap.add_argument('--cpu', action='store_true', help='never use the graphics card')
+    ap.add_argument('--log', help='write what it does to this file (needed with pythonw, which has no console)')
     args = ap.parse_args()
+    if args.log:
+        sys.stdout = sys.stderr = open(args.log, 'a', buffering=1, encoding='utf-8')
 
     token_file = HERE / 'token.txt'
     if not token_file.exists():
