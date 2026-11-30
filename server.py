@@ -24,7 +24,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageFilter
 
 HERE = Path(__file__).resolve().parent
 MODELS = HERE / 'models'
@@ -52,11 +52,43 @@ ILLU_FILE = '2x_IllustrationJaNai_V3denoise_SPAN_S_30k_fp16_1x3xHxW_dyn-HW_stron
 # under 1 darkens the middle greys). Scans are often a little washed out and the model draws cleaner lines from
 # firmer blacks. Values chosen on one volume; --levels changes them, --levels 0,1,255 turns it off.
 LEVELS = (1, 0.72, 251)
+# Text boxes (header X-Text-Boxes, sent by kumahon when it has read the page's text): MangaJaNai draws rough letters
+# and Real-CUGAN smears dot screens, so with boxes the text goes through Real-CUGAN and the rest through MangaJaNai.
+# The rest is also freed from JPEG noise first (a 3x3 median: the dots then come out as a regular screen). Without
+# boxes nothing is filtered: the median would hurt small letters.
+MAX_BOXES = 300
+BOX_MARGIN = 12  # page pixels round a box: context for the model, and the width of the soft edge
+MIN_PATCH = 24
 
 
 def levels_table(black: float, gamma: float, white: float) -> np.ndarray:
     x = np.clip((np.arange(256) - black) / max(white - black, 1), 0, 1)
     return (x ** (1 / gamma) * 255 + 0.5).astype(np.uint8)
+
+
+def parse_boxes(text: str, width: int, height: int) -> list:
+    """'x0,y0,x1,y1;...' in fractions of the page (what kumahon's OCR gives) -> pixel boxes inside the page.
+    Boxes that are empty, or larger than 40 % of the page (not a speech bubble's text), are left out."""
+    boxes = []
+    for part in text.split(';')[:MAX_BOXES]:
+        try:
+            x0, y0, x1, y1 = (float(v) for v in part.split(','))
+        except ValueError:
+            continue
+        if not all(v == v for v in (x0, y0, x1, y1)):  # NaN
+            continue
+        x0, x1 = (max(0, min(width, round(v * width))) for v in (x0, x1))
+        y0, y1 = (max(0, min(height, round(v * height))) for v in (y0, y1))
+        if x1 - x0 >= 2 and y1 - y0 >= 2 and (x1 - x0) * (y1 - y0) <= 0.4 * width * height:
+            boxes.append((x0, y0, x1, y1))
+    return boxes
+
+
+def feather(height: int, width: int, edge: int) -> np.ndarray:
+    """1 in the middle, falling to 0 over `edge` pixels towards every side: a patch pasted with it shows no border."""
+    y = np.minimum(np.arange(height), np.arange(height)[::-1])
+    x = np.minimum(np.arange(width), np.arange(width)[::-1])
+    return np.clip((np.minimum.outer(y, x) + 1) / (edge + 1), 0, 1)[..., None]
 
 
 def is_colour(page: np.ndarray) -> bool:
@@ -96,10 +128,10 @@ class Worker:
         self.playing = False
         threading.Thread(target=self.run, name='sharpen', daemon=True).start()
 
-    def submit(self, model: str, data: bytes) -> bytes:
+    def submit(self, model: str, data: bytes, boxes: str = '') -> bytes:
         done = threading.Event()
         box = {}
-        self.jobs.put((model, data, box, done), timeout=10)
+        self.jobs.put((model, data, boxes, box, done), timeout=10)
         if not done.wait(600):  # a stuck graphics driver must not hold this request for ever
             raise TimeoutError('no answer from the worker in 10 minutes')
         if 'error' in box:
@@ -108,9 +140,9 @@ class Worker:
 
     def run(self):
         while True:
-            model, data, box, done = self.jobs.get()
+            model, data, boxes, box, done = self.jobs.get()
             try:
-                box['jpeg'] = self.sharpen(model, data)
+                box['jpeg'] = self.sharpen(model, data, boxes)
             except Exception as e:  # the thread must live on
                 box['error'] = e
             done.set()
@@ -121,7 +153,7 @@ class Worker:
         if self.playing and 0 < self.share < 1:
             time.sleep(min(worked * (1 / self.share - 1), 2.0))
 
-    def sharpen(self, model: str, data: bytes) -> bytes:
+    def sharpen(self, model: str, data: bytes, boxes: str = '') -> bytes:
         image = Image.open(io.BytesIO(data))
         if image.width * image.height > MAX_PIXELS:
             raise ValueError('page too large')
@@ -131,10 +163,12 @@ class Worker:
             image.paste(rgba, mask=rgba.split()[3])
         page = np.asarray(image.convert('RGB'))
         start = time.time()
-        out = self.janai_page(page) if model == 'mangajanai' else self.ncnn_page(model, page)
+        text = parse_boxes(boxes, page.shape[1], page.shape[0]) if model == 'mangajanai' else []
+        out = self.janai_page(page, text) if model == 'mangajanai' else self.ncnn_page(model, page)
         buf = io.BytesIO()
         Image.fromarray(out).save(buf, 'JPEG', quality=95)
         print(f'{time.strftime("%H:%M:%S")} {model} {page.shape[1]}x{page.shape[0]} {time.time() - start:.1f} s'
+              f'{f" ({len(text)} text boxes)" if text else ""}'
               f'{" (limited: the PC is in use)" if self.playing else ""}', flush=True)
         return buf.getvalue()
 
@@ -217,13 +251,33 @@ class Worker:
             z.extract(folder, targets=[n for n in z.getnames() if n.startswith('2x_')])
         archive.unlink()
 
-    def janai_page(self, page: np.ndarray) -> np.ndarray:
+    def janai_page(self, page: np.ndarray, boxes=()) -> np.ndarray:
         h, w, _ = page.shape
         if is_colour(page):
             sess = self.illustration_session()
         else:
             sess = self.janai_session(h)
             page = levels_table(*LEVELS)[page]
+            if boxes:
+                return self.janai_with_text(sess, page, boxes)
+        return self.onnx_page(sess, page)
+
+    def janai_with_text(self, sess, page: np.ndarray, boxes) -> np.ndarray:
+        """The art through MangaJaNai (dots cleaned first), each text box through Real-CUGAN, joined with soft edges."""
+        h, w, _ = page.shape
+        out = self.onnx_page(sess, np.asarray(Image.fromarray(page).filter(ImageFilter.MedianFilter(3))))
+        for x0, y0, x1, y1 in boxes:
+            x0, y0, x1, y1 = max(0, x0 - BOX_MARGIN), max(0, y0 - BOX_MARGIN), min(w, x1 + BOX_MARGIN), min(h, y1 + BOX_MARGIN)
+            if x1 - x0 < MIN_PATCH or y1 - y0 < MIN_PATCH:  # the model mirrors 19 pixels of context round a patch
+                continue
+            text = self.ncnn_page('cugan-clean', page[y0:y1, x0:x1])
+            a = feather(text.shape[0], text.shape[1], BOX_MARGIN * 2)
+            spot = out[y0 * 2:y1 * 2, x0 * 2:x1 * 2]
+            spot[:] = (text * a + spot * (1 - a) + 0.5).astype(np.uint8)
+        return out
+
+    def onnx_page(self, sess, page: np.ndarray) -> np.ndarray:
+        h, w, _ = page.shape
         name = sess.get_inputs()[0].name
         half = 'float16' in sess.get_inputs()[0].type
         pad, tile = 32, 384
@@ -289,7 +343,7 @@ def make_handler(worker: Worker, token: str):
                 return self.say(400, error=f'unknown model {model}')
             data = self.rfile.read(size)
             try:
-                self.reply(200, worker.submit(model, data), 'image/jpeg')
+                self.reply(200, worker.submit(model, data, self.headers.get('X-Text-Boxes', '')[:MAX_BOXES * 40]), 'image/jpeg')
             except queue.Full:
                 self.say(503, error='busy')
             except Exception as e:

@@ -83,9 +83,16 @@ connection is plain HTTP: the code and the pages are not encrypted on the way.
 GET  /health                 -> {"ok": true, "models": [...], "playing": false, "waiting": 0}
 POST /sharpen?model=<name>   body = one image (jpeg, png, webp) -> the page at 2x as JPEG
      model = cugan | cugan-clean | waifu2x | waifu2x-clean | mangajanai
+     optional header X-Text-Boxes: x0,y0,x1,y1;x0,y0,x1,y1;...   (fractions of the page, 0 to 1)
 ```
 
 Both need the header `X-Token: <the code>`.
+
+**Text boxes** (only with `mangajanai`, black-and-white pages): MangaJaNai keeps dot patterns but draws rough
+letters, Real-CUGAN draws clean letters but smears dot patterns. When kumahon knows where the text is (its OCR), it
+sends the boxes: the helper then redraws the boxes with Real-CUGAN and the rest with MangaJaNai, and first frees
+the rest from JPEG noise (a 3x3 median), which makes the dots come out as a regular screen. Without boxes nothing
+is filtered, because the filter would hurt small letters.
 
 ## Licences
 
