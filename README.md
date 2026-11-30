@@ -12,7 +12,7 @@ nobody has tried, and the "PC is in use" limit below is Windows only.
 Python 3.10 or newer (made with 3.13).
 
 ```
-git clone <this repo>
+git clone https://github.com/Pedrubik2000/kumahon-sharpen
 cd kumahon-sharpen
 python -m venv venv
 venv\Scripts\pip install -r requirements.txt
@@ -31,7 +31,7 @@ Allow port 8805 in the PC's firewall for your home network only.
 
 Reader settings > Reading > Page > **Sharper pages** on, then:
 
-- **A PC does the work**: the PC's address and port, e.g. `192.168.0.65:8805`
+- **A PC does the work**: the PC's address and port, e.g. `192.168.1.10:8805`
 - **Its code**: the text of `token.txt`
 
 With an address set, pages of any width are redrawn (without a PC only small pages are, to keep the tablet cool)
@@ -82,7 +82,9 @@ POST /sharpen?model=<name>   body = one image (jpeg, png, webp) -> the page at 2
 
 Both need the header `X-Token: <the code>`.
 
-## Licences of what it uses
+## Licences
+
+This program: MIT (see `LICENSE`). What it uses:
 
 - [ncnn](https://github.com/Tencent/ncnn): BSD 3-Clause
 - [Real-CUGAN](https://github.com/bilibili/ailab/tree/main/Real-CUGAN) models: MIT
