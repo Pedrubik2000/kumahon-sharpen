@@ -48,7 +48,9 @@ and kumahon asks again the next time that page is shown.
 
 Real-CUGAN and waifu2x are in `models/` (ncnn, Vulkan). MangaJaNai is **not** in this repo: its ONNX files
 (420 MB) are fetched from [its own release](https://github.com/the-database/MangaJaNai/releases) the first time a
-page asks for it, and run with ONNX Runtime (DirectML on Windows).
+page asks for it, and run with ONNX Runtime (DirectML on Windows). MangaJaNai returns grey whatever it gets, so a
+colour page (a cover) that asks for it goes to IllustrationJaNai V3 instead (70 MB, also fetched on first use;
+slower: about 20 s for a 790 x 1108 page on an RX 6600 while the PC is in use).
 
 ## While someone uses the PC
 
@@ -89,5 +91,5 @@ This program: MIT (see `LICENSE`). What it uses:
 - [ncnn](https://github.com/Tencent/ncnn): BSD 3-Clause
 - [Real-CUGAN](https://github.com/bilibili/ailab/tree/main/Real-CUGAN) models: MIT
 - [waifu2x](https://github.com/nagadomi/waifu2x) models: MIT
-- [MangaJaNai](https://github.com/the-database/MangaJaNai) models: CC BY-NC 4.0 (non-commercial); fetched by you, never bundled here
+- [MangaJaNai](https://github.com/the-database/MangaJaNai) and IllustrationJaNai models: Creative Commons, non-commercial (see their repo); fetched by you, never bundled here
 - [ONNX Runtime](https://github.com/microsoft/onnxruntime): MIT

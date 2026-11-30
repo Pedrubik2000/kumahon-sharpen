@@ -42,6 +42,18 @@ NCNN = {
 # MangaJaNai (CC BY-NC 4.0, the-database): one model per page height, fetched from its own release on first use.
 JANAI_URL = 'https://github.com/the-database/MangaJaNai/releases/download/1.0.0/MangaJaNai_V1_ONNX.7z'
 JANAI_HEIGHTS = {1200: '70k', 1300: '75k', 1400: '70k', 1500: '90k', 1600: '90k', 1920: '70k', 2048: '95k'}
+# MangaJaNai is for black-and-white pages and returns grey whatever it gets: a colour page (a cover) goes to
+# IllustrationJaNai V3 instead (same authors, CC BY-NC-SA 4.0), also fetched on first use. The small SPAN model:
+# the FDAT ones need a Pad on bfloat16 that ONNX Runtime 1.24 does not have.
+ILLU_URL = 'https://github.com/the-database/MangaJaNai/releases/download/3.0.0/IllustrationJaNai_V3denoise_onnx.zip'
+ILLU_FILE = '2x_IllustrationJaNai_V3denoise_SPAN_S_30k_fp16_1x3xHxW_dyn-HW_strong_fp16_op23.onnx'
+
+
+def is_colour(page: np.ndarray) -> bool:
+    """More than a tenth of the pixels (looked at on a small copy) have a colour: the rule Komelia uses."""
+    step = max(1, min(page.shape[:2]) // 64)
+    small = page[::step, ::step].astype(np.int16)
+    return ((small.max(axis=2) - small.min(axis=2)) >= 20).mean() > 0.1
 
 
 def someone_plays() -> bool:
@@ -167,6 +179,23 @@ class Worker:
             self.janai[p] = ort.InferenceSession(str(path), providers=providers)
         return self.janai[p]
 
+    def illustration_session(self):
+        import onnxruntime as ort
+        import zipfile
+        if 'colour' not in self.janai:
+            path = MODELS / 'mangajanai' / ILLU_FILE
+            if not path.exists():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                archive = path.parent / 'download.zip'
+                print('IllustrationJaNai: fetching its models (70 MB, once)...', flush=True)
+                urllib.request.urlretrieve(ILLU_URL, archive)
+                with zipfile.ZipFile(archive) as z:
+                    path.write_bytes(z.read(ILLU_FILE))
+                archive.unlink()
+            providers = ['CPUExecutionProvider'] if self.cpu else ort.get_available_providers()
+            self.janai['colour'] = ort.InferenceSession(str(path), providers=providers)
+        return self.janai['colour']
+
     def fetch_janai(self):
         import py7zr
         folder = MODELS / 'mangajanai'
@@ -180,7 +209,7 @@ class Worker:
 
     def janai_page(self, page: np.ndarray) -> np.ndarray:
         h, w, _ = page.shape
-        sess = self.janai_session(h)
+        sess = self.illustration_session() if is_colour(page) else self.janai_session(h)
         name = sess.get_inputs()[0].name
         half = 'float16' in sess.get_inputs()[0].type
         pad, tile = 32, 384
