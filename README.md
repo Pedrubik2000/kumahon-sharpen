@@ -35,8 +35,8 @@ Reader settings > Reading > Page > **Sharper pages** on, then:
 - **Its code**: the text of `token.txt`
 
 With an address set, pages of any width are redrawn (without a PC only small pages are, to keep the tablet cool)
-and a third model, MangaJaNai, appears in the model row. When the PC does not answer, kumahon waits 5 s and tries
-again; nothing is lost.
+and a third model, MangaJaNai, appears in the model row. When the PC does not answer, the page stays as it was
+and kumahon asks again the next time that page is shown.
 
 ## Models
 
