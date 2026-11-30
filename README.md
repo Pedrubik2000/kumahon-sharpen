@@ -61,12 +61,15 @@ the graphics card. When the PC is idle it runs at full speed.
 ## Options
 
 ```
-python server.py [--port 8805] [--host 0.0.0.0] [--share 0.25] [--cpu] [--log file]
+python server.py [--port 8805] [--host 0.0.0.0] [--share 0.25] [--cpu] [--log file] [--levels 1,0.72,251]
 ```
 
 - `--share 1` never slows down; `--share 0.1` is gentler on a game.
 - `--cpu` never uses the graphics card (slow).
 - `--log file` for a start without a console (`pythonw` on Windows, e.g. from a logon task).
+- `--levels black,gamma,white`: black-and-white pages get these levels before MangaJaNai (as in an image editor;
+  a gamma under 1 darkens the middle greys), which gives it firmer lines to work from. `--levels 0,1,255` = off.
+  The other models and colour pages are not touched.
 
 ## Safety
 

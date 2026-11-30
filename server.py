@@ -48,6 +48,16 @@ JANAI_HEIGHTS = {1200: '70k', 1300: '75k', 1400: '70k', 1500: '90k', 1600: '90k'
 ILLU_URL = 'https://github.com/the-database/MangaJaNai/releases/download/3.0.0/IllustrationJaNai_V3denoise_onnx.zip'
 ILLU_FILE = '2x_IllustrationJaNai_V3denoise_SPAN_S_30k_fp16_1x3xHxW_dyn-HW_strong_fp16_op23.onnx'
 
+# Levels before MangaJaNai on black-and-white pages (black point, gamma, white point as in an image editor: a gamma
+# under 1 darkens the middle greys). Scans are often a little washed out and the model draws cleaner lines from
+# firmer blacks. Values chosen on one volume; --levels changes them, --levels 0,1,255 turns it off.
+LEVELS = (1, 0.72, 251)
+
+
+def levels_table(black: float, gamma: float, white: float) -> np.ndarray:
+    x = np.clip((np.arange(256) - black) / max(white - black, 1), 0, 1)
+    return (x ** (1 / gamma) * 255 + 0.5).astype(np.uint8)
+
 
 def is_colour(page: np.ndarray) -> bool:
     """More than a tenth of the pixels (looked at on a small copy) have a colour: the rule Komelia uses."""
@@ -209,7 +219,11 @@ class Worker:
 
     def janai_page(self, page: np.ndarray) -> np.ndarray:
         h, w, _ = page.shape
-        sess = self.illustration_session() if is_colour(page) else self.janai_session(h)
+        if is_colour(page):
+            sess = self.illustration_session()
+        else:
+            sess = self.janai_session(h)
+            page = levels_table(*LEVELS)[page]
         name = sess.get_inputs()[0].name
         half = 'float16' in sess.get_inputs()[0].type
         pad, tile = 32, 384
@@ -285,13 +299,18 @@ def make_handler(worker: Worker, token: str):
 
 
 def main():
+    global LEVELS
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('--host', default='0.0.0.0')
     ap.add_argument('--port', type=int, default=8805)
     ap.add_argument('--share', type=float, default=0.25, help='share of the time it works while the PC is in use (1 = no limit)')
     ap.add_argument('--cpu', action='store_true', help='never use the graphics card')
     ap.add_argument('--log', help='write what it does to this file (needed with pythonw, which has no console)')
+    ap.add_argument('--levels', default=','.join(str(v) for v in LEVELS),
+                    help='black,gamma,white before MangaJaNai on black-and-white pages (0,1,255 = off)')
     args = ap.parse_args()
+    LEVELS = tuple(float(v) for v in args.levels.split(','))
+    assert len(LEVELS) == 3 and LEVELS[1] > 0 and LEVELS[0] < LEVELS[2], '--levels wants black,gamma,white'
     if args.log:
         sys.stdout = sys.stderr = open(args.log, 'a', buffering=1, encoding='utf-8')
 
