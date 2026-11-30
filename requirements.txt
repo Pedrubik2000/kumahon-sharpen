@@ -1,0 +1,7 @@
+numpy
+pillow
+ncnn
+py7zr
+# MangaJaNai: on Windows the graphics card is used through DirectML
+onnxruntime-directml; sys_platform == "win32"
+onnxruntime; sys_platform != "win32"

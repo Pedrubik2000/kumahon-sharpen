@@ -1,0 +1,3 @@
+*.bin binary
+*.param -text
+*.onnx binary
