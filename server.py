@@ -77,8 +77,9 @@ class Worker:
     def submit(self, model: str, data: bytes) -> bytes:
         done = threading.Event()
         box = {}
-        self.jobs.put((model, data, box, done), timeout=120)
-        done.wait()
+        self.jobs.put((model, data, box, done), timeout=10)
+        if not done.wait(600):  # a stuck graphics driver must not hold this request for ever
+            raise TimeoutError('no answer from the worker in 10 minutes')
         if 'error' in box:
             raise box['error']
         return box['jpeg']
@@ -203,6 +204,7 @@ class Worker:
 def make_handler(worker: Worker, token: str):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = 'HTTP/1.1'
+        timeout = 60  # a client that sends nothing for a minute loses its connection (and its thread)
 
         def log_message(self, *args):
             pass
@@ -211,6 +213,9 @@ def make_handler(worker: Worker, token: str):
             self.send_response(code)
             self.send_header('Content-Type', kind)
             self.send_header('Content-Length', str(len(body)))
+            if code >= 400:  # the request's body may be unread: this connection cannot go on
+                self.send_header('Connection', 'close')
+                self.close_connection = True
             self.end_headers()
             self.wfile.write(body)
 
@@ -268,7 +273,8 @@ def main():
     if sys.platform == 'win32':  # a game comes first
         ctypes.windll.kernel32.SetPriorityClass(ctypes.windll.kernel32.GetCurrentProcess(), 0x4000)
     server = ThreadingHTTPServer((args.host, args.port), make_handler(Worker(args.share, args.cpu), token))
-    print(f'kumahon-sharpen on port {args.port}; token: {token}', flush=True)
+    # the code goes to the console only, never into a log file
+    print(f'kumahon-sharpen on port {args.port}' + ('' if args.log else f'; token: {token}'), flush=True)
     server.serve_forever()
 
 
