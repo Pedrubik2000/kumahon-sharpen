@@ -6,7 +6,8 @@ GET  /health                 -> {"ok": true, "models": [...], "playing": false}
 POST /sharpen?model=<name>   body = one image (jpeg, png, webp)  -> the page at 2x as JPEG
      header X-Token: the text in token.txt (made at the first start)
 
-Models: cugan, cugan-clean (Real-CUGAN, with noise removal), waifu2x, waifu2x-clean, mangajanai.
+Models: cugan, cugan-clean (Real-CUGAN, with noise removal), waifu2x, waifu2x-clean, nomos (2xNomosUni SPAN, ONNX).
+'mangajanai' (gone since 2026-12-03, too slow) is still accepted from older apps and means nomos.
 One worker thread owns the graphics card: requests are served one after another.
 """
 import argparse
@@ -18,13 +19,12 @@ import secrets
 import sys
 import threading
 import time
-import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 import numpy as np
-from PIL import Image, ImageFilter
+from PIL import Image
 
 HERE = Path(__file__).resolve().parent
 MODELS = HERE / 'models'
@@ -39,63 +39,9 @@ NCNN = {
     'waifu2x': ('waifu2x/scale2.0x_model', 'Input1', 'Eltwise4', 7),
     'waifu2x-clean': ('waifu2x/noise2_scale2.0x_model', 'Input1', 'Eltwise4', 7),
 }
-# MangaJaNai (CC BY-NC 4.0, the-database): one model per page height, fetched from its own release on first use.
-JANAI_URL = 'https://github.com/the-database/MangaJaNai/releases/download/1.0.0/MangaJaNai_V1_ONNX.7z'
-JANAI_HEIGHTS = {1200: '70k', 1300: '75k', 1400: '70k', 1500: '90k', 1600: '90k', 1920: '70k', 2048: '95k'}
-# MangaJaNai is for black-and-white pages and returns grey whatever it gets: a colour page (a cover) goes to
-# IllustrationJaNai V3 instead (same authors, CC BY-NC-SA 4.0), also fetched on first use. The small SPAN model:
-# the FDAT ones need a Pad on bfloat16 that ONNX Runtime 1.24 does not have.
-ILLU_URL = 'https://github.com/the-database/MangaJaNai/releases/download/3.0.0/IllustrationJaNai_V3denoise_onnx.zip'
-ILLU_FILE = '2x_IllustrationJaNai_V3denoise_SPAN_S_30k_fp16_1x3xHxW_dyn-HW_strong_fp16_op23.onnx'
-
-# Levels before MangaJaNai on black-and-white pages (black point, gamma, white point as in an image editor: a gamma
-# under 1 darkens the middle greys). Scans are often a little washed out and the model draws cleaner lines from
-# firmer blacks. Values chosen on one volume; --levels changes them, --levels 0,1,255 turns it off.
-LEVELS = (1, 0.72, 251)
-# Text boxes (header X-Text-Boxes, sent by kumahon when it has read the page's text): MangaJaNai draws rough letters
-# and Real-CUGAN smears dot screens, so with boxes the text goes through Real-CUGAN and the rest through MangaJaNai.
-# The rest is also freed from JPEG noise first (a 3x3 median: the dots then come out as a regular screen). Without
-# boxes nothing is filtered: the median would hurt small letters.
-MAX_BOXES = 300
-BOX_MARGIN = 12  # page pixels round a box: context for the model, and the width of the soft edge
-MIN_PATCH = 24
-
-
-def levels_table(black: float, gamma: float, white: float) -> np.ndarray:
-    x = np.clip((np.arange(256) - black) / max(white - black, 1), 0, 1)
-    return (x ** (1 / gamma) * 255 + 0.5).astype(np.uint8)
-
-
-def parse_boxes(text: str, width: int, height: int) -> list:
-    """'x0,y0,x1,y1;...' in fractions of the page (what kumahon's OCR gives) -> pixel boxes inside the page.
-    Boxes that are empty, or larger than 40 % of the page (not a speech bubble's text), are left out."""
-    boxes = []
-    for part in text.split(';')[:MAX_BOXES]:
-        try:
-            x0, y0, x1, y1 = (float(v) for v in part.split(','))
-        except ValueError:
-            continue
-        if not all(abs(v) <= 10 for v in (x0, y0, x1, y1)):  # NaN, inf and nonsense: fractions are 0..1
-            continue
-        x0, x1 = (max(0, min(width, round(v * width))) for v in (x0, x1))
-        y0, y1 = (max(0, min(height, round(v * height))) for v in (y0, y1))
-        if x1 - x0 >= 2 and y1 - y0 >= 2 and (x1 - x0) * (y1 - y0) <= 0.4 * width * height:
-            boxes.append((x0, y0, x1, y1))
-    return boxes
-
-
-def feather(height: int, width: int, edge: int) -> np.ndarray:
-    """1 in the middle, falling to 0 over `edge` pixels towards every side: a patch pasted with it shows no border."""
-    y = np.minimum(np.arange(height), np.arange(height)[::-1])
-    x = np.minimum(np.arange(width), np.arange(width)[::-1])
-    return np.clip((np.minimum.outer(y, x) + 1) / (edge + 1), 0, 1)[..., None]
-
-
-def is_colour(page: np.ndarray) -> bool:
-    """More than a tenth of the pixels (looked at on a small copy) have a colour: the rule Komelia uses."""
-    step = max(1, min(page.shape[:2]) // 64)
-    small = page[::step, ::step].astype(np.int16)
-    return ((small.max(axis=2) - small.min(axis=2)) >= 20).mean() > 0.1
+# 2xNomosUni_span_multijpg (Phips, CC BY 4.0): SPAN, as fast as Real-CUGAN, keeps dot screens, any page (colour too).
+# Run with ONNX Runtime (DirectML on Windows when onnxruntime-directml is installed).
+NOMOS = MODELS / 'nomos' / '2xNomosUni_span_multijpg.onnx'
 
 
 def someone_plays() -> bool:
@@ -124,14 +70,14 @@ class Worker:
         self.share, self.cpu = share, cpu
         self.jobs: queue.Queue = queue.Queue(maxsize=8)
         self.ncnn_nets = {}
-        self.janai = {}
+        self.nomos = None
         self.playing = False
         threading.Thread(target=self.run, name='sharpen', daemon=True).start()
 
-    def submit(self, model: str, data: bytes, boxes: str = '') -> bytes:
+    def submit(self, model: str, data: bytes) -> bytes:
         done = threading.Event()
         box = {}
-        self.jobs.put((model, data, boxes, box, done), timeout=10)
+        self.jobs.put((model, data, box, done), timeout=10)
         if not done.wait(600):  # a stuck graphics driver must not hold this request for ever
             raise TimeoutError('no answer from the worker in 10 minutes')
         if 'error' in box:
@@ -140,9 +86,9 @@ class Worker:
 
     def run(self):
         while True:
-            model, data, boxes, box, done = self.jobs.get()
+            model, data, box, done = self.jobs.get()
             try:
-                box['jpeg'] = self.sharpen(model, data, boxes)
+                box['jpeg'] = self.sharpen(model, data)
             except Exception as e:  # the thread must live on
                 box['error'] = e
             done.set()
@@ -153,7 +99,7 @@ class Worker:
         if self.playing and 0 < self.share < 1:
             time.sleep(min(worked * (1 / self.share - 1), 2.0))
 
-    def sharpen(self, model: str, data: bytes, boxes: str = '') -> bytes:
+    def sharpen(self, model: str, data: bytes) -> bytes:
         image = Image.open(io.BytesIO(data))
         if image.width * image.height > MAX_PIXELS:
             raise ValueError('page too large')
@@ -163,12 +109,10 @@ class Worker:
             image.paste(rgba, mask=rgba.split()[3])
         page = np.asarray(image.convert('RGB'))
         start = time.time()
-        text = parse_boxes(boxes, page.shape[1], page.shape[0]) if model == 'mangajanai' else []
-        out = self.janai_page(page, text) if model == 'mangajanai' else self.ncnn_page(model, page)
+        out = self.nomos_page(page) if model == 'nomos' else self.ncnn_page(model, page)
         buf = io.BytesIO()
         Image.fromarray(out).save(buf, 'JPEG', quality=95)
         print(f'{time.strftime("%H:%M:%S")} {model} {page.shape[1]}x{page.shape[0]} {time.time() - start:.1f} s'
-              f'{f" ({len(text)} text boxes)" if text else ""}'
               f'{" (limited: the PC is in use)" if self.playing else ""}', flush=True)
         return buf.getvalue()
 
@@ -210,71 +154,14 @@ class Worker:
                 self.rest(time.time() - t)
         return out
 
-    # --- MangaJaNai: ONNX (DirectML on Windows when onnxruntime-directml is installed, else what onnxruntime has) ---
+    # --- NomosUni: ONNX (DirectML on Windows when onnxruntime-directml is installed, else what onnxruntime has) ---
 
-    def janai_session(self, height: int):
+    def nomos_page(self, page: np.ndarray) -> np.ndarray:
         import onnxruntime as ort
-        p = min(JANAI_HEIGHTS, key=lambda v: abs(v - height))
-        if p not in self.janai:
-            path = MODELS / 'mangajanai' / f'2x_MangaJaNai_{p}p_V1_ESRGAN_{JANAI_HEIGHTS[p]}.onnx'
-            if not path.exists():
-                self.fetch_janai()
+        if self.nomos is None:
             providers = ['CPUExecutionProvider'] if self.cpu else ort.get_available_providers()
-            self.janai[p] = ort.InferenceSession(str(path), providers=providers)
-        return self.janai[p]
-
-    def illustration_session(self):
-        import onnxruntime as ort
-        import zipfile
-        if 'colour' not in self.janai:
-            path = MODELS / 'mangajanai' / ILLU_FILE
-            if not path.exists():
-                path.parent.mkdir(parents=True, exist_ok=True)
-                archive = path.parent / 'download.zip'
-                print('IllustrationJaNai: fetching its models (70 MB, once)...', flush=True)
-                urllib.request.urlretrieve(ILLU_URL, archive)
-                with zipfile.ZipFile(archive) as z:
-                    path.write_bytes(z.read(ILLU_FILE))
-                archive.unlink()
-            providers = ['CPUExecutionProvider'] if self.cpu else ort.get_available_providers()
-            self.janai['colour'] = ort.InferenceSession(str(path), providers=providers)
-        return self.janai['colour']
-
-    def fetch_janai(self):
-        import py7zr
-        folder = MODELS / 'mangajanai'
-        folder.mkdir(parents=True, exist_ok=True)
-        archive = folder / 'download.7z'
-        print('MangaJaNai: fetching its models (420 MB, once)...', flush=True)
-        urllib.request.urlretrieve(JANAI_URL, archive)
-        with py7zr.SevenZipFile(archive) as z:
-            z.extract(folder, targets=[n for n in z.getnames() if n.startswith('2x_')])
-        archive.unlink()
-
-    def janai_page(self, page: np.ndarray, boxes=()) -> np.ndarray:
-        h, w, _ = page.shape
-        if is_colour(page):
-            sess = self.illustration_session()
-        else:
-            sess = self.janai_session(h)
-            page = levels_table(*LEVELS)[page]
-            if boxes:
-                return self.janai_with_text(sess, page, boxes)
-        return self.onnx_page(sess, page)
-
-    def janai_with_text(self, sess, page: np.ndarray, boxes) -> np.ndarray:
-        """The art through MangaJaNai (dots cleaned first), each text box through Real-CUGAN, joined with soft edges."""
-        h, w, _ = page.shape
-        out = self.onnx_page(sess, np.asarray(Image.fromarray(page).filter(ImageFilter.MedianFilter(3))))
-        for x0, y0, x1, y1 in boxes:
-            x0, y0, x1, y1 = max(0, x0 - BOX_MARGIN), max(0, y0 - BOX_MARGIN), min(w, x1 + BOX_MARGIN), min(h, y1 + BOX_MARGIN)
-            if x1 - x0 < MIN_PATCH or y1 - y0 < MIN_PATCH:  # the model mirrors 19 pixels of context round a patch
-                continue
-            text = self.ncnn_page('cugan-clean', page[y0:y1, x0:x1])
-            a = feather(text.shape[0], text.shape[1], BOX_MARGIN * 2)
-            spot = out[y0 * 2:y1 * 2, x0 * 2:x1 * 2]
-            spot[:] = (text * a + spot * (1 - a) + 0.5).astype(np.uint8)
-        return out
+            self.nomos = ort.InferenceSession(str(NOMOS), providers=providers)
+        return self.onnx_page(self.nomos, page)
 
     def onnx_page(self, sess, page: np.ndarray) -> np.ndarray:
         h, w, _ = page.shape
@@ -327,7 +214,7 @@ def make_handler(worker: Worker, token: str):
                 return self.say(404, error='not found')
             if not self.allowed():
                 return self.say(403, error='wrong token')
-            self.say(200, ok=True, models=[*NCNN, 'mangajanai'], playing=someone_plays(), waiting=worker.jobs.qsize())
+            self.say(200, ok=True, models=[*NCNN, 'nomos'], playing=someone_plays(), waiting=worker.jobs.qsize())
 
         def do_POST(self):
             url = urlparse(self.path)
@@ -339,11 +226,13 @@ def make_handler(worker: Worker, token: str):
             if not 0 < size <= MAX_BODY:
                 return self.say(413, error='no page, or a page over 30 MB')
             model = (parse_qs(url.query).get('model') or ['cugan-clean'])[0]
-            if model not in NCNN and model != 'mangajanai':
+            if model == 'mangajanai':  # apps before 1.6.6
+                model = 'nomos'
+            if model not in NCNN and model != 'nomos':
                 return self.say(400, error=f'unknown model {model}')
             data = self.rfile.read(size)
             try:
-                self.reply(200, worker.submit(model, data, self.headers.get('X-Text-Boxes', '')[:MAX_BOXES * 40]), 'image/jpeg')
+                self.reply(200, worker.submit(model, data), 'image/jpeg')
             except queue.Full:
                 self.say(503, error='busy')
             except Exception as e:
@@ -353,18 +242,13 @@ def make_handler(worker: Worker, token: str):
 
 
 def main():
-    global LEVELS
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('--host', default='0.0.0.0')
     ap.add_argument('--port', type=int, default=8805)
     ap.add_argument('--share', type=float, default=0.25, help='share of the time it works while the PC is in use (1 = no limit)')
     ap.add_argument('--cpu', action='store_true', help='never use the graphics card')
     ap.add_argument('--log', help='write what it does to this file (needed with pythonw, which has no console)')
-    ap.add_argument('--levels', default=','.join(str(v) for v in LEVELS),
-                    help='black,gamma,white before MangaJaNai on black-and-white pages (0,1,255 = off)')
     args = ap.parse_args()
-    LEVELS = tuple(float(v) for v in args.levels.split(','))
-    assert len(LEVELS) == 3 and LEVELS[1] > 0 and LEVELS[0] < LEVELS[2], '--levels wants black,gamma,white'
     if args.log:
         sys.stdout = sys.stderr = open(args.log, 'a', buffering=1, encoding='utf-8')
 
