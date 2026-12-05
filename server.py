@@ -8,7 +8,8 @@ POST /sharpen?model=<name>   body = one image (jpeg, png, webp)  -> the page at 
 
 Models: cugan, cugan-clean (Real-CUGAN, with noise removal), waifu2x, waifu2x-clean, nomos (2xNomosUni SPAN, ONNX).
 'mangajanai' (gone since 2026-12-03, too slow) is still accepted from older apps and means nomos.
-One worker thread owns the graphics card: requests are served one after another.
+One worker thread owns the graphics card: requests are served one after another, except that a small image
+(under QUICK_PIXELS, or ?priority=1) cuts in between two tiles of a page being made (Compare crops, small pages).
 """
 import argparse
 import ctypes
@@ -30,6 +31,7 @@ HERE = Path(__file__).resolve().parent
 MODELS = HERE / 'models'
 MAX_BODY = 30 * 1024 * 1024
 MAX_PIXELS = 12_000_000
+QUICK_PIXELS = 200_000  # a Compare crop or a small page: served between two tiles of a big one
 IDLE_S = 15 * 60
 
 # name -> (files without extension, input blob, output blob, context a tile needs)
@@ -69,15 +71,17 @@ class Worker:
     def __init__(self, share: float, cpu: bool):
         self.share, self.cpu = share, cpu
         self.jobs: queue.Queue = queue.Queue(maxsize=8)
+        self.quick: queue.Queue = queue.Queue(maxsize=8)  # small jobs, run in rest() between two tiles of a page
+        self.in_quick = False
         self.ncnn_nets = {}
         self.nomos = None
         self.playing = False
         threading.Thread(target=self.run, name='sharpen', daemon=True).start()
 
-    def submit(self, model: str, data: bytes) -> bytes:
+    def submit(self, model: str, data: bytes, quick: bool = False) -> bytes:
         done = threading.Event()
         box = {}
-        self.jobs.put((model, data, box, done), timeout=10)
+        (self.quick if quick else self.jobs).put((model, data, box, done), timeout=10)
         if not done.wait(600):  # a stuck graphics driver must not hold this request for ever
             raise TimeoutError('no answer from the worker in 10 minutes')
         if 'error' in box:
@@ -86,15 +90,40 @@ class Worker:
 
     def run(self):
         while True:
-            model, data, box, done = self.jobs.get()
             try:
-                box['jpeg'] = self.sharpen(model, data)
-            except Exception as e:  # the thread must live on
-                box['error'] = e
-            done.set()
+                job = self.quick.get_nowait()
+            except queue.Empty:
+                try:
+                    job = self.jobs.get(timeout=0.05)
+                except queue.Empty:
+                    continue
+            self.serve(*job)
+
+    def serve(self, model, data, box, done):
+        try:
+            box['jpeg'] = self.sharpen(model, data)
+        except Exception as e:  # the thread must live on
+            box['error'] = e
+        done.set()
+
+    def run_quick(self):
+        """Small jobs waiting now, served in the middle of a page (same thread: ncnn allows no second one)."""
+        if self.in_quick:
+            return
+        self.in_quick = True
+        try:
+            while True:
+                try:
+                    job = self.quick.get_nowait()
+                except queue.Empty:
+                    return
+                self.serve(*job)
+        finally:
+            self.in_quick = False
 
     def rest(self, worked: float):
-        """Between two tiles: when someone uses the PC, work only `share` of the time."""
+        """Between two tiles: small jobs first, then, when someone uses the PC, work only `share` of the time."""
+        self.run_quick()
         self.playing = someone_plays()
         if self.playing and 0 < self.share < 1:
             time.sleep(min(worked * (1 / self.share - 1), 2.0))
@@ -214,7 +243,7 @@ def make_handler(worker: Worker, token: str):
                 return self.say(404, error='not found')
             if not self.allowed():
                 return self.say(403, error='wrong token')
-            self.say(200, ok=True, models=[*NCNN, 'nomos'], playing=someone_plays(), waiting=worker.jobs.qsize())
+            self.say(200, ok=True, models=[*NCNN, 'nomos'], playing=someone_plays(), waiting=worker.jobs.qsize() + worker.quick.qsize())
 
         def do_POST(self):
             url = urlparse(self.path)
@@ -232,7 +261,14 @@ def make_handler(worker: Worker, token: str):
                 return self.say(400, error=f'unknown model {model}')
             data = self.rfile.read(size)
             try:
-                self.reply(200, worker.submit(model, data), 'image/jpeg')
+                q = parse_qs(url.query).get('priority') == ['1']
+                if not q:
+                    try:
+                        w, h = Image.open(io.BytesIO(data)).size  # the header only
+                        q = w * h < QUICK_PIXELS
+                    except Exception:
+                        pass  # sharpen() reports a bad image
+                self.reply(200, worker.submit(model, data, q), 'image/jpeg')
             except queue.Full:
                 self.say(503, error='busy')
             except Exception as e:
