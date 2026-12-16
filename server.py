@@ -4,7 +4,7 @@
 
 GET  /health                 -> {"ok": true, "models": [...], "playing": false}
 POST /sharpen?model=<name>   body = one image (jpeg, png, webp)  -> the page at 2x as JPEG
-     header X-Token: the text in token.txt (made at the first start)
+     header X-Token: the text in token.txt (made at the first start); not needed from 127.0.0.1
 
 Models: cugan, cugan-clean (Real-CUGAN, with noise removal), waifu2x, waifu2x-clean, nomos (2xNomosUni SPAN, ONNX).
 'mangajanai' (gone since 2026-12-03, too slow) is still accepted from older apps and means nomos.
@@ -236,6 +236,8 @@ def make_handler(worker: Worker, token: str):
             self.reply(code, json.dumps(what).encode(), 'application/json')
 
         def allowed(self) -> bool:
+            if self.client_address[0] in ('127.0.0.1', '::1'):
+                return True
             return secrets.compare_digest(self.headers.get('X-Token', ''), token)
 
         def do_GET(self):

@@ -80,7 +80,7 @@ POST /sharpen?model=<name>   body = one image (jpeg, png, webp) -> the page at 2
      model = cugan | cugan-clean | waifu2x | waifu2x-clean | nomos
 ```
 
-Both need the header `X-Token: <the code>`.
+Both need the header `X-Token: <the code>`, except from this PC itself (127.0.0.1 or ::1: the kumahon PC app sends none).
 
 ## Licences
 
