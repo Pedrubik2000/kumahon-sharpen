@@ -3,3 +3,4 @@ __pycache__/
 models/mangajanai/
 token.txt
 *.log
+models/janai/

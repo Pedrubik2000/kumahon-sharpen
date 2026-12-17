@@ -6,7 +6,8 @@ GET  /health                 -> {"ok": true, "models": [...], "playing": false}
 POST /sharpen?model=<name>   body = one image (jpeg, png, webp)  -> the page at 2x as JPEG
      header X-Token: the text in token.txt (made at the first start); not needed from 127.0.0.1
 
-Models: cugan, cugan-clean (Real-CUGAN, with noise removal), waifu2x, waifu2x-clean, nomos (2xNomosUni SPAN, ONNX).
+Models: cugan, cugan-clean (Real-CUGAN, with noise removal), waifu2x, waifu2x-clean, nomos (2xNomosUni SPAN, ONNX),
+mangajanai48 and illustrationjanai (JaNai, CC BY-NC-SA: only when their files are in models/janai/).
 'mangajanai' (gone since 2026-12-03, too slow) is still accepted from older apps and means nomos.
 One worker thread owns the graphics card: requests are served one after another, except that a small image
 (under QUICK_PIXELS, or ?priority=1) cuts in between two tiles of a page being made (Compare crops, small pages).
@@ -40,7 +41,14 @@ NCNN = {
     'cugan-clean': ('realcugan/up2x-denoise3x', 'in0', 'out0', 18),
     'waifu2x': ('waifu2x/scale2.0x_model', 'Input1', 'Eltwise4', 7),
     'waifu2x-clean': ('waifu2x/noise2_scale2.0x_model', 'Input1', 'Eltwise4', 7),
+    'mangajanai48': ('janai/mangajanai_span48_2x', 'in0', 'out0', 10),
+    'illustrationjanai': ('janai/illustrationjanai_v3denoise_2x', 'in0', 'out0', 12),
 }
+# The two JaNai models (CC BY-NC-SA 4.0) are never in git: models/janai/ is filled by hand on this PC.
+
+
+def present() -> list[str]:
+    return [m for m, v in NCNN.items() if (MODELS / (v[0] + '.bin')).is_file()] + (['nomos'] if NOMOS.is_file() else [])
 # 2xNomosUni_span_multijpg (Phips, CC BY 4.0): SPAN, as fast as Real-CUGAN, keeps dot screens, any page (colour too).
 # Run with ONNX Runtime (DirectML on Windows when onnxruntime-directml is installed).
 NOMOS = MODELS / 'nomos' / '2xNomosUni_span_multijpg.onnx'
@@ -245,7 +253,7 @@ def make_handler(worker: Worker, token: str):
                 return self.say(404, error='not found')
             if not self.allowed():
                 return self.say(403, error='wrong token')
-            self.say(200, ok=True, models=[*NCNN, 'nomos'], playing=someone_plays(), waiting=worker.jobs.qsize() + worker.quick.qsize())
+            self.say(200, ok=True, models=present(), playing=someone_plays(), waiting=worker.jobs.qsize() + worker.quick.qsize())
 
         def do_POST(self):
             url = urlparse(self.path)
@@ -261,6 +269,8 @@ def make_handler(worker: Worker, token: str):
                 model = 'nomos'
             if model not in NCNN and model != 'nomos':
                 return self.say(400, error=f'unknown model {model}')
+            if model not in present():
+                return self.say(404, error=f'model {model} is not on this PC')
             data = self.rfile.read(size)
             try:
                 q = parse_qs(url.query).get('priority') == ['1']
