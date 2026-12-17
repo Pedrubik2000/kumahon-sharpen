@@ -2,9 +2,11 @@
 
     python server.py [--port 8805] [--host 0.0.0.0] [--share 0.25] [--cpu] [--log file]
 
-GET  /health                 -> {"ok": true, "models": [...], "playing": false}
+GET  /health                 -> {"ok": true, "models": [...], "hayai": true, "playing": false}
 POST /sharpen?model=<name>   body = one image (jpeg, png, webp)  -> the page at 2x as JPEG
      header X-Token: the text in token.txt (made at the first start); not needed from 127.0.0.1
+POST /hayai                  body = one page, header X-Boxes = JSON [[xmin, ymin, xmax, ymax], ...] (0..1)
+     -> {"texts": [...]}: Hayai OCR v2.7 reads each box (models/hayai/, never in git), on the CPU
 
 Models: cugan, cugan-clean (Real-CUGAN, with noise removal), waifu2x, waifu2x-clean, nomos (2xNomosUni SPAN, ONNX),
 mangajanai48 and illustrationjanai (JaNai, CC BY-NC-SA: only when their files are in models/janai/).
@@ -27,6 +29,8 @@ from urllib.parse import parse_qs, urlparse
 
 import numpy as np
 from PIL import Image
+
+import hayai
 
 HERE = Path(__file__).resolve().parent
 MODELS = HERE / 'models'
@@ -222,7 +226,7 @@ class Worker:
         return out
 
 
-def make_handler(worker: Worker, token: str):
+def make_handler(worker: Worker, token: str, reader: hayai.Reader):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = 'HTTP/1.1'
         timeout = 60  # a client that sends nothing for a minute loses its connection (and its thread)
@@ -253,17 +257,19 @@ def make_handler(worker: Worker, token: str):
                 return self.say(404, error='not found')
             if not self.allowed():
                 return self.say(403, error='wrong token')
-            self.say(200, ok=True, models=present(), playing=someone_plays(), waiting=worker.jobs.qsize() + worker.quick.qsize())
+            self.say(200, ok=True, models=present(), hayai=hayai.present(), playing=someone_plays(), waiting=worker.jobs.qsize() + worker.quick.qsize())
 
         def do_POST(self):
             url = urlparse(self.path)
             size = int(self.headers.get('Content-Length') or 0)
-            if url.path != '/sharpen':
+            if url.path not in ('/sharpen', '/hayai'):
                 return self.say(404, error='not found')
             if not self.allowed():
                 return self.say(403, error='wrong token')
             if not 0 < size <= MAX_BODY:
                 return self.say(413, error='no page, or a page over 30 MB')
+            if url.path == '/hayai':
+                return self.hayai(size)
             model = (parse_qs(url.query).get('model') or ['cugan-clean'])[0]
             if model == 'mangajanai':  # apps before 1.6.6
                 model = 'nomos'
@@ -286,6 +292,30 @@ def make_handler(worker: Worker, token: str):
             except Exception as e:
                 print(f'{model}: {e!r}', flush=True)
                 self.say(500, error=str(e))
+        def hayai(self, size: int):
+            if not hayai.present():
+                return self.say(404, error='Hayai is not on this PC')
+            try:
+                boxes = json.loads(self.headers.get('X-Boxes') or '[]')
+                assert isinstance(boxes, list) and all(len(b) == 4 for b in boxes)
+            except Exception:
+                return self.say(400, error='X-Boxes must be a JSON list of [xmin, ymin, xmax, ymax]')
+            data = self.rfile.read(size)
+            try:
+                image = Image.open(io.BytesIO(data))
+                if image.width * image.height > MAX_PIXELS:
+                    return self.say(400, error='page too large')
+                if image.mode in ('RGBA', 'LA', 'P'):
+                    rgba = image.convert('RGBA')
+                    image = Image.new('RGB', rgba.size, 'white')
+                    image.paste(rgba, mask=rgba.split()[3])
+                start = time.time()
+                texts = reader.read(image.convert('RGB'), boxes)
+                print(f'{time.strftime("%H:%M:%S")} hayai {len(boxes)} boxes {time.time() - start:.1f} s', flush=True)
+                self.say(200, texts=texts)
+            except Exception as e:
+                print(f'hayai: {e!r}', flush=True)
+                self.say(500, error=str(e))
     return Handler
 
 
@@ -295,6 +325,7 @@ def main():
     ap.add_argument('--port', type=int, default=8805)
     ap.add_argument('--share', type=float, default=0.25, help='share of the time it works while the PC is in use (1 = no limit)')
     ap.add_argument('--cpu', action='store_true', help='never use the graphics card')
+    ap.add_argument('--hayai-threads', type=int, default=4, help='CPU threads for Hayai OCR')
     ap.add_argument('--log', help='write what it does to this file (needed with pythonw, which has no console)')
     args = ap.parse_args()
     if args.log:
@@ -306,7 +337,7 @@ def main():
     token = token_file.read_text().strip()
     if sys.platform == 'win32':  # a game comes first
         ctypes.windll.kernel32.SetPriorityClass(ctypes.windll.kernel32.GetCurrentProcess(), 0x4000)
-    server = ThreadingHTTPServer((args.host, args.port), make_handler(Worker(args.share, args.cpu), token))
+    server = ThreadingHTTPServer((args.host, args.port), make_handler(Worker(args.share, args.cpu), token, hayai.Reader(args.hayai_threads)))
     # the code goes to the console only, never into a log file
     print(f'kumahon-sharpen on port {args.port}' + ('' if args.log else f'; token: {token}'), flush=True)
     server.serve_forever()

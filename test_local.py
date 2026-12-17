@@ -5,6 +5,7 @@ import threading
 import urllib.request
 from http.server import ThreadingHTTPServer
 
+import hayai
 import server
 
 
@@ -13,12 +14,12 @@ class Idle:
     quick = queue.Queue()
 
 
-httpd = ThreadingHTTPServer(('127.0.0.1', 0), server.make_handler(Idle(), 'secret'))
+httpd = ThreadingHTTPServer(('127.0.0.1', 0), server.make_handler(Idle(), 'secret', hayai.Reader(1)))
 threading.Thread(target=httpd.serve_forever, daemon=True).start()
 url = f'http://127.0.0.1:{httpd.server_address[1]}/health'
 assert json.load(urllib.request.urlopen(url))['ok'] is True
 
-handler = server.make_handler(Idle(), 'secret')
+handler = server.make_handler(Idle(), 'secret', hayai.Reader(1))
 probe = handler.__new__(handler)
 probe.client_address = ('192.168.0.154', 5000)
 probe.headers = {}
