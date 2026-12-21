@@ -77,6 +77,7 @@ connection is plain HTTP: the code and the pages are not encrypted on the way.
 ```
 GET  /health                 -> {"ok": true, "models": [...], "playing": false, "waiting": 0}
 POST /sharpen?model=<name>   body = one image (jpeg, png, webp) -> the page at 2x as JPEG
+     &format=png -> the page at 2x as lossless PNG
      model = cugan | cugan-clean | waifu2x | waifu2x-clean | nomos
 ```
 

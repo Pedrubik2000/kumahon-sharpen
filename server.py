@@ -3,7 +3,7 @@
     python server.py [--port 8805] [--host 0.0.0.0] [--share 0.25] [--cpu] [--log file]
 
 GET  /health                 -> {"ok": true, "models": [...], "hayai": true, "playing": false}
-POST /sharpen?model=<name>   body = one image (jpeg, png, webp)  -> the page at 2x as JPEG
+POST /sharpen?model=<name>   body = one image (jpeg, png, webp)  -> the page at 2x as JPEG (&format=png: lossless PNG)
      header X-Token: the text in token.txt (made at the first start); not needed from 127.0.0.1
 POST /hayai                  body = one page, header X-Boxes = JSON [[xmin, ymin, xmax, ymax], ...] (0..1)
      -> {"texts": [...]}: Hayai OCR v2.7 reads each box (models/hayai/, never in git), on the CPU
@@ -90,10 +90,10 @@ class Worker:
         self.playing = False
         threading.Thread(target=self.run, name='sharpen', daemon=True).start()
 
-    def submit(self, model: str, data: bytes, quick: bool = False) -> bytes:
+    def submit(self, model: str, data: bytes, quick: bool = False, png: bool = False) -> bytes:
         done = threading.Event()
         box = {}
-        (self.quick if quick else self.jobs).put((model, data, box, done), timeout=10)
+        (self.quick if quick else self.jobs).put((model, data, png, box, done), timeout=10)
         if not done.wait(600):  # a stuck graphics driver must not hold this request for ever
             raise TimeoutError('no answer from the worker in 10 minutes')
         if 'error' in box:
@@ -111,9 +111,9 @@ class Worker:
                     continue
             self.serve(*job)
 
-    def serve(self, model, data, box, done):
+    def serve(self, model, data, png, box, done):
         try:
-            box['jpeg'] = self.sharpen(model, data)
+            box['jpeg'] = self.sharpen(model, data, png)
         except Exception as e:  # the thread must live on
             box['error'] = e
         done.set()
@@ -140,7 +140,7 @@ class Worker:
         if self.playing and 0 < self.share < 1:
             time.sleep(min(worked * (1 / self.share - 1), 2.0))
 
-    def sharpen(self, model: str, data: bytes) -> bytes:
+    def sharpen(self, model: str, data: bytes, png: bool = False) -> bytes:
         image = Image.open(io.BytesIO(data))
         if image.width * image.height > MAX_PIXELS:
             raise ValueError('page too large')
@@ -152,7 +152,7 @@ class Worker:
         start = time.time()
         out = self.nomos_page(page) if model == 'nomos' else self.ncnn_page(model, page)
         buf = io.BytesIO()
-        Image.fromarray(out).save(buf, 'JPEG', quality=95)
+        Image.fromarray(out).save(buf, 'PNG') if png else Image.fromarray(out).save(buf, 'JPEG', quality=95)
         print(f'{time.strftime("%H:%M:%S")} {model} {page.shape[1]}x{page.shape[0]} {time.time() - start:.1f} s'
               f'{" (limited: the PC is in use)" if self.playing else ""}', flush=True)
         return buf.getvalue()
@@ -286,7 +286,8 @@ def make_handler(worker: Worker, token: str, reader: hayai.Reader):
                         q = w * h < QUICK_PIXELS
                     except Exception:
                         pass  # sharpen() reports a bad image
-                self.reply(200, worker.submit(model, data, q), 'image/jpeg')
+                png = parse_qs(url.query).get('format') == ['png']
+                self.reply(200, worker.submit(model, data, q, png), 'image/png' if png else 'image/jpeg')
             except queue.Full:
                 self.say(503, error='busy')
             except Exception as e:
