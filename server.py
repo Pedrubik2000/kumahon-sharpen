@@ -175,7 +175,6 @@ class Worker:
             self.ncnn_nets[model] = net
         h, w, _ = page.shape
         tile = 400
-        # mirrored context all round, and an even size for every tile: the net then returns exactly the tile at 2x
         src = np.pad(page, ((pad, pad + 1), (pad, pad + 1), (0, 0)), mode='reflect')
         out = np.zeros((h * 2, w * 2, 3), np.uint8)
         for y in range(0, h, tile):
@@ -190,7 +189,14 @@ class Worker:
                 ret, res = ex.extract(out_blob)
                 if ret != 0:
                     raise RuntimeError(f'tile {x},{y} failed ({ret})')
-                r = np.array(res)[:, :th * 2, :tw * 2]
+                r = np.array(res)
+                if r.shape == (3, part.shape[0] * 2, part.shape[1] * 2):
+                    offset = pad * 2
+                elif r.shape == (3, (th + th % 2) * 2, (tw + tw % 2) * 2):
+                    offset = 0
+                else:
+                    raise RuntimeError(f'{model} tile {x},{y} returned unexpected shape {r.shape}')
+                r = r[:, offset:offset + th * 2, offset:offset + tw * 2]
                 out[y * 2:(y + th) * 2, x * 2:(x + tw) * 2] = np.clip(r.transpose(1, 2, 0) * 255.0 + 0.5, 0, 255).astype(np.uint8)
                 self.rest(time.time() - t)
         return out
@@ -238,6 +244,8 @@ def make_handler(worker: Worker, token: str, reader: hayai.Reader):
             self.send_response(code)
             self.send_header('Content-Type', kind)
             self.send_header('Content-Length', str(len(body)))
+            if kind in ('image/png', 'image/jpeg'):
+                self.send_header('X-Kumahon-Aligned', '1')
             if code >= 400:  # the request's body may be unread: this connection cannot go on
                 self.send_header('Connection', 'close')
                 self.close_connection = True
